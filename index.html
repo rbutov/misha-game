@@ -85,6 +85,7 @@ function mobileButtonBox() {
 
 function toggleMobileMode() {
   mobileMode = !mobileMode;
+  if (mobileMode) balls = []; // mobile plays without the purple balls
   try { localStorage.setItem("mobileMode", mobileMode ? "1" : "0"); } catch (e) {}
 }
 
@@ -603,8 +604,9 @@ function update(dt) {
   }
 
   // Balls: a new one appears every BALL_INTERVAL score, each flies straight
-  // and bounces off the inside of the ring.
-  if (state === "playing") {
+  // and bounces off the inside of the ring. Mobile mode plays without
+  // balls — spikes only.
+  if (state === "playing" && !mobileMode) {
     while (balls.length < BALL_COUNT && score >= BALL_APPEAR + balls.length * BALL_INTERVAL) {
       spawnBall(BALL_APPEAR + balls.length * BALL_INTERVAL);
     }
@@ -815,11 +817,13 @@ function draw() {
     fitText(mobileMode ? "Tap to start" : "Press SPACE to start", c.x, c.y + 20, 26, chordW(20) * 0.8);
     ctx.fillStyle = "#9999bb";
     if (narrow) {
-      fitText("Jump spikes, dodge balls!", c.x, c.y + 55, 15, chordW(55) * 0.9);
+      fitText(mobileMode ? "Jump over the spikes!" : "Jump spikes, dodge balls!", c.x, c.y + 55, 15, chordW(55) * 0.9);
       fitText("Survive to " + WIN_SCORE + " to win.", c.x, c.y + 80, 15, chordW(80) * 0.9);
       fitText("A secret code opens heaven…", c.x, c.y + 105, 15, chordW(105) * 0.9);
     } else {
-      fitText("Jump the spikes, dodge the balls, survive to " + WIN_SCORE + " to win!", c.x, c.y + 60, 18, chordW(60));
+      fitText(mobileMode
+        ? "Jump the spikes, survive to " + WIN_SCORE + " to win!"
+        : "Jump the spikes, dodge the balls, survive to " + WIN_SCORE + " to win!", c.x, c.y + 60, 18, chordW(60));
       fitText("Legend says a secret code opens heaven's gates…", c.x, c.y + 88, 18, chordW(88));
     }
   } else if (state === "dead") {
