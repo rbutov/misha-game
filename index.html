@@ -1,0 +1,1125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Spinning Circle Game</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: #0d0d1a;
+    overflow: hidden;
+    font-family: "Segoe UI", Arial, sans-serif;
+    touch-action: none;
+    overscroll-behavior: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  canvas {
+    display: block;
+    margin: 0 auto;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener("resize", resize);
+resize();
+
+// ----- Game constants -----
+const RING_RADIUS_FRAC = 0.38;   // ring radius as fraction of min screen dim
+const CUBE_SIZE = 34;
+const GRAVITY = 2600;            // px/s^2
+const JUMP_VELOCITY = 720;       // px/s
+const SPIKE_HEIGHT = 46;
+const SPIKE_HALF_WIDTH = 20;
+const BALL_RADIUS = 14;
+const BALL_SPEED = 200;
+const BALL_APPEAR = 2.5;         // score at which the first ball shows up
+const BALL_INTERVAL = 2.25;      // score between each new ball after that
+const BALL_COUNT = 21;           // total balls (first one + 20 more)
+const BALL_GRACE = 1.5;          // fade-in seconds before a ball becomes deadly
+const WIN_SCORE = 30;
+const START_SPEED = 1.4;         // radians per second
+const SPEED_GAIN = 0.045;        // speed increase per second
+
+// Cube sits at the bottom of the circle (angle PI/2 in canvas coords).
+const CUBE_ANGLE = Math.PI / 2;
+
+// ----- Game state -----
+let state = "start";             // "start" | "playing" | "dead" | "won" | "heaven"
+let ringAngle = 0;               // rotation of the ring
+let ringSpeed = START_SPEED;
+let cubeHeight = 0;              // height above the ring's inner edge
+let cubeVel = 0;
+let onGround = true;
+let score = 0;
+let best = 0;
+let deathFlash = 0;
+let particles = [];
+let balls = [];
+let heavenT = 0;
+let heavenStartY = 0;
+let clouds = [];
+// Mobile mode: toggled by the MOBILE button in the bottom-right corner.
+// Turns on the swipe secret code, tap hints, and the tap-to-return button.
+// Remembered between visits.
+let mobileMode = false;
+try { mobileMode = localStorage.getItem("mobileMode") === "1"; } catch (e) {}
+
+function mobileButtonBox() {
+  return { x: canvas.width - 132, y: canvas.height - 52, w: 120, h: 40 };
+}
+
+function toggleMobileMode() {
+  mobileMode = !mobileMode;
+  try { localStorage.setItem("mobileMode", mobileMode ? "1" : "0"); } catch (e) {}
+}
+
+function drawMobileButton() {
+  const b = mobileButtonBox();
+  ctx.save();
+  ctx.fillStyle = mobileMode ? "rgba(77, 232, 255, 0.9)" : "rgba(13, 13, 26, 0.45)";
+  ctx.strokeStyle = "#4de8ff";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(b.x, b.y, b.w, b.h, 20);
+  ctx.fill();
+  ctx.stroke();
+  ctx.font = "bold 15px 'Segoe UI', Arial";
+  ctx.textAlign = "center";
+  ctx.fillStyle = mobileMode ? "#0d0d1a" : "#4de8ff";
+  ctx.fillText("📱 MOBILE " + (mobileMode ? "ON" : "OFF"), b.x + b.w / 2, b.y + 26);
+  ctx.restore();
+}
+
+let heavenGold = 0;
+let statueBuilt = false;
+let sphinxFlash = 0;             // glow timer after tapping the sphinx
+let needGoldT = 0;               // "not enough gold" warning timer
+const STATUE_COST = 150;
+const SPHINX_GOLD = 150;         // one-time treasure
+let sphinxUsed = false;
+
+function reset() {
+  ringAngle = 0;
+  ringSpeed = START_SPEED;
+  cubeHeight = 0;
+  cubeVel = 0;
+  onGround = true;
+  score = 0;
+  particles = [];
+  balls = [];
+  deathFlash = 0;
+  state = "playing";
+}
+
+// ----- Konami code -> secret ending -----
+// up up down down left right left right B A, then type "start"
+const KONAMI = [
+  "ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown",
+  "ArrowLeft", "ArrowRight", "ArrowLeft", "ArrowRight",
+  "KeyB", "KeyA",
+  "KeyS", "KeyT", "KeyA", "KeyR", "KeyT",
+];
+let konamiIndex = 0;
+let konamiStart = 0;
+const KONAMI_TIME_LIMIT = 3500;  // ms to finish the code once started
+
+function checkKonami(code) {
+  const now = performance.now();
+  // Too slow — forget the progress and treat this key as a fresh start
+  if (konamiIndex > 0 && now - konamiStart > KONAMI_TIME_LIMIT) {
+    konamiIndex = 0;
+  }
+  if (code === KONAMI[konamiIndex]) {
+    if (konamiIndex === 0) konamiStart = now;
+    konamiIndex++;
+    if (konamiIndex === KONAMI.length) {
+      konamiIndex = 0;
+      enterHeaven();
+    }
+  } else {
+    // allow the failed key to start a fresh attempt
+    konamiIndex = code === KONAMI[0] ? 1 : 0;
+    if (konamiIndex === 1) konamiStart = now;
+  }
+}
+
+function enterHeaven() {
+  if (state === "heaven") return;
+  heavenT = 0;
+  heavenGold = 0;
+  statueBuilt = false;
+  sphinxFlash = 0;
+  needGoldT = 0;
+  sphinxUsed = false;
+  const c = center();
+  const R = ringRadius();
+  heavenStartY = c.y + R - CUBE_SIZE / 2 - cubeHeight;
+  clouds = [];
+  for (let i = 0; i < 9; i++) {
+    clouds.push({
+      x: Math.random() * canvas.width,
+      y: canvas.height * (0.08 + Math.random() * 0.55),
+      scale: 0.6 + Math.random() * 1.2,
+      speed: 10 + Math.random() * 25,
+    });
+  }
+  particles = [];
+  state = "heaven";
+}
+
+// ----- Music -----
+// An original chiptune loop composed right here in code (square-wave lead
+// + triangle bass, spacey A-minor), plus a gentle sine arpeggio for
+// heaven. If a music.mp3 or music.ogg file sits next to this HTML file,
+// it automatically replaces the gameplay chiptune.
+const GAME_LEAD = [
+  440, 0, 523, 0, 659, 0, 587, 523,
+  494, 0, 392, 0, 330, 0, 392, 440,
+  440, 0, 523, 0, 659, 0, 784, 659,
+  587, 0, 523, 0, 494, 523, 440, 0,
+];
+const GAME_BASS = [
+  110, 0, 0, 0, 110, 0, 0, 0,
+  131, 0, 0, 0, 131, 0, 0, 0,
+  165, 0, 0, 0, 165, 0, 0, 0,
+  98, 0, 0, 0, 98, 0, 110, 0,
+];
+const HEAVEN_NOTES = [
+  262, 0, 330, 0, 392, 0, 523, 0,
+  659, 0, 523, 0, 392, 0, 330, 0,
+  294, 0, 392, 0, 494, 0, 587, 0,
+  523, 0, 494, 0, 392, 0, 330, 0,
+];
+
+let audioCtx = null;
+let masterGain = null;
+let musicStep = 0;
+let nextNoteTime = 0;
+let currentTrack = "none";
+
+// Browsers only allow sound after a user gesture, so this is called from
+// the key and pointer handlers.
+function ensureAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  if (!audioCtx) {
+    audioCtx = new AC();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0.5;
+    masterGain.connect(audioCtx.destination);
+  }
+  if (audioCtx.state === "suspended") audioCtx.resume();
+}
+
+function playTone(freq, time, dur, type, vol) {
+  const osc = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.value = freq;
+  g.gain.setValueAtTime(vol, time);
+  g.gain.exponentialRampToValueAtTime(0.001, time + dur);
+  osc.connect(g);
+  g.connect(masterGain);
+  osc.start(time);
+  osc.stop(time + dur);
+}
+
+// Optional real soundtrack: drop a music.mp3 (or music.ogg) into the
+// game folder and it plays during gameplay instead of the chiptune.
+let customMusic = null;
+(function probeCustomMusic() {
+  const tryFile = (src, onFail) => {
+    const a = new Audio();
+    a.oncanplaythrough = () => {
+      if (!customMusic) {
+        customMusic = a;
+        a.loop = true;
+      }
+    };
+    a.onerror = onFail;
+    a.src = src;
+  };
+  tryFile("music.mp3", () => tryFile("music.ogg", null));
+})();
+
+// Called every frame: keeps the right track playing for the current state
+function musicTick() {
+  const desired = state === "playing" ? "game" : state === "heaven" ? "heaven" : "none";
+  if (customMusic) {
+    if (desired === "game") {
+      if (customMusic.paused) customMusic.play().catch(() => {});
+    } else if (!customMusic.paused) {
+      customMusic.pause();
+    }
+  }
+  const chip = desired === "game" && customMusic ? "none" : desired;
+  if (!audioCtx || audioCtx.state !== "running") return;
+  if (chip !== currentTrack) {
+    currentTrack = chip;
+    musicStep = 0;
+    nextNoteTime = audioCtx.currentTime + 0.1;
+  }
+  if (currentTrack === "none") return;
+  const stepDur = currentTrack === "heaven" ? 0.22 : 0.14;
+  // Schedule a little ahead so notes never stutter
+  while (nextNoteTime < audioCtx.currentTime + 0.25) {
+    const i = musicStep % 32;
+    if (currentTrack === "game") {
+      if (GAME_LEAD[i]) playTone(GAME_LEAD[i], nextNoteTime, stepDur * 1.8, "square", 0.05);
+      if (GAME_BASS[i]) playTone(GAME_BASS[i], nextNoteTime, stepDur * 3, "triangle", 0.16);
+    } else {
+      if (HEAVEN_NOTES[i]) playTone(HEAVEN_NOTES[i], nextNoteTime, stepDur * 3.5, "sine", 0.09);
+    }
+    musicStep++;
+    nextNoteTime += stepDur;
+  }
+}
+
+// ----- Input -----
+window.addEventListener("keydown", (e) => {
+  ensureAudio();
+  checkKonami(e.code);
+  if (e.code === "Space") {
+    e.preventDefault();
+    if (state === "playing") {
+      if (onGround) {
+        cubeVel = JUMP_VELOCITY;
+        onGround = false;
+      }
+    } else if (state === "heaven") {
+      if (heavenT > 2) reset();
+    } else {
+      reset();
+    }
+  }
+});
+// Touch/mouse controls. Jumping happens on press (instant); everything
+// else is decided on release so swipes can be told apart from taps —
+// swiping ↑↑↓↓←→←→ is the mobile version of the secret code.
+const SWIPE_KONAMI = [
+  "ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown",
+  "ArrowLeft", "ArrowRight", "ArrowLeft", "ArrowRight",
+];
+const SWIPE_TIME_LIMIT = 6000;   // ms — swiping is slower than typing
+let swipeIndex = 0;
+let swipeStart = 0;
+
+function checkSwipeKonami(dir) {
+  const now = performance.now();
+  if (swipeIndex > 0 && now - swipeStart > SWIPE_TIME_LIMIT) {
+    swipeIndex = 0;
+  }
+  if (dir === SWIPE_KONAMI[swipeIndex]) {
+    if (swipeIndex === 0) swipeStart = now;
+    swipeIndex++;
+    if (swipeIndex === SWIPE_KONAMI.length) {
+      swipeIndex = 0;
+      enterHeaven();
+    }
+  } else {
+    swipeIndex = dir === SWIPE_KONAMI[0] ? 1 : 0;
+    if (swipeIndex === 1) swipeStart = now;
+  }
+}
+
+let pointerStart = null;
+window.addEventListener("pointerdown", (e) => {
+  ensureAudio();
+  pointerStart = { x: e.clientX, y: e.clientY, t: performance.now() };
+  const mb = mobileButtonBox();
+  const onButton = e.clientX >= mb.x && e.clientX <= mb.x + mb.w &&
+                   e.clientY >= mb.y && e.clientY <= mb.y + mb.h;
+  if (state === "playing" && onGround && !onButton) {
+    cubeVel = JUMP_VELOCITY;
+    onGround = false;
+  }
+});
+window.addEventListener("pointerup", (e) => {
+  if (!pointerStart) return;
+  const dx = e.clientX - pointerStart.x;
+  const dy = e.clientY - pointerStart.y;
+  const dur = performance.now() - pointerStart.t;
+  pointerStart = null;
+  if (Math.hypot(dx, dy) > 40 && dur < 800) {
+    // A swipe — the mobile way to enter the secret code
+    if (mobileMode) {
+      const dir = Math.abs(dx) > Math.abs(dy)
+        ? (dx > 0 ? "ArrowRight" : "ArrowLeft")
+        : (dy > 0 ? "ArrowDown" : "ArrowUp");
+      checkSwipeKonami(dir);
+    }
+    return;
+  }
+  // A tap. The MOBILE button in the corner works on every screen.
+  const mb = mobileButtonBox();
+  if (e.clientX >= mb.x && e.clientX <= mb.x + mb.w &&
+      e.clientY >= mb.y && e.clientY <= mb.y + mb.h) {
+    toggleMobileMode();
+    return;
+  }
+  if (state === "heaven") {
+    heavenTap(e.clientX, e.clientY);
+  } else if (state !== "playing") {
+    reset();
+  }
+});
+
+// Positions of the interactive things in heaven (recomputed from the
+// canvas size so taps and drawing always agree). Portrait phones stack
+// the statue below the others instead of squeezing everything in a row.
+function heavenLayout() {
+  const c = center();
+  const w = canvas.width;
+  const h = canvas.height;
+  if (h > w) {
+    return {
+      marioX: w * 0.2, marioY: h * 0.36,
+      sphinxX: w * 0.8, sphinxY: h * 0.36,
+      statueX: w * 0.5, statueY: h * 0.5,
+      returnY: h * 0.62 + 82,
+    };
+  }
+  return {
+    marioX: Math.max(110, c.x - w * 0.28), marioY: h * 0.42,
+    sphinxX: Math.min(w - 130, c.x + w * 0.28), sphinxY: h * 0.45,
+    statueX: Math.max(230, c.x - w * 0.12), statueY: h * 0.42,
+    returnY: h * 0.62 + 82,
+  };
+}
+
+function heavenTap(x, y) {
+  const L = heavenLayout();
+  // Return-to-earth button (mobile mode, once the ending text is up)
+  if (mobileMode && heavenT > 2.5 && Math.abs(x - canvas.width / 2) < 150 &&
+      y > L.returnY - 27 && y < L.returnY + 13) {
+    reset();
+    return;
+  }
+  // Sphinx: one tap only — it reveals its whole treasure at once
+  if (Math.abs(x - L.sphinxX) < 75 && y > L.sphinxY - 90 && y < L.sphinxY + 30) {
+    if (sphinxUsed) return;
+    sphinxUsed = true;
+    heavenGold += SPHINX_GOLD;
+    sphinxFlash = 0.6;
+    for (let i = 0; i < 60; i++) {
+      const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.2;
+      const s = 180 + Math.random() * 260;
+      particles.push({
+        x: L.sphinxX, y: L.sphinxY - 40,
+        vx: Math.cos(a) * s,
+        vy: Math.sin(a) * s,
+        life: 1 + Math.random() * 0.8,
+        size: 5 + Math.random() * 5,
+        coin: true,
+      });
+    }
+    return;
+  }
+  // Pedestal: spend gold to build the Mario statue
+  if (!statueBuilt && Math.abs(x - L.statueX) < 55 && y > L.statueY - 110 && y < L.statueY + 35) {
+    if (heavenGold >= STATUE_COST) {
+      heavenGold -= STATUE_COST;
+      statueBuilt = true;
+      for (let i = 0; i < 50; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const s = 60 + Math.random() * 220;
+        particles.push({
+          x: L.statueX, y: L.statueY - 50,
+          vx: Math.cos(a) * s,
+          vy: Math.sin(a) * s - 80,
+          life: 0.8 + Math.random() * 0.8,
+          size: 3 + Math.random() * 5,
+          color: "#fff3b0",
+          confetti: true,
+        });
+      }
+    } else {
+      needGoldT = 0.9;
+    }
+  }
+}
+
+// ----- Helpers -----
+function ringRadius() {
+  return Math.min(canvas.width, canvas.height) * RING_RADIUS_FRAC;
+}
+function center() {
+  return { x: canvas.width / 2, y: canvas.height / 2 };
+}
+
+// Smallest signed difference between two angles
+function angleDiff(a, b) {
+  let d = a - b;
+  while (d > Math.PI) d -= 2 * Math.PI;
+  while (d < -Math.PI) d += 2 * Math.PI;
+  return d;
+}
+
+// Keep a ball's path from getting too vertical: the cube can only jump,
+// so a ball dropping straight down its column would be undodgeable.
+function clampBallVelocity(b) {
+  const speed = Math.hypot(b.vx, b.vy) || 1;
+  b.vx = (b.vx / speed) * BALL_SPEED;
+  b.vy = (b.vy / speed) * BALL_SPEED;
+  const maxVy = 0.75 * BALL_SPEED;
+  if (Math.abs(b.vy) > maxVy) {
+    const dirX = b.vx >= 0 ? 1 : -1;
+    const dirY = b.vy >= 0 ? 1 : -1;
+    b.vy = dirY * maxVy;
+    b.vx = dirX * Math.sqrt(BALL_SPEED * BALL_SPEED - maxVy * maxVy);
+  }
+}
+
+// A ball spawns at a random spot in the upper half with a fully random
+// direction (it can't kill during its grace fade-in, so a downward start
+// is fine). Randomizing the phase matters: a fixed spawn made the ball
+// sweep the bottom at the same moment the second spike forces a jump.
+// Never spawn at the exact center — from there every wall bounce
+// reflects straight back through the center forever.
+function spawnBall(spawnScore) {
+  const c = center();
+  const R0 = ringRadius();
+  const phi = Math.PI + Math.random() * Math.PI;
+  const rr = R0 * (0.15 + Math.random() * 0.45);
+  const a = Math.random() * Math.PI * 2;
+  const b = {
+    x: c.x + Math.cos(phi) * rr,
+    y: c.y + Math.sin(phi) * rr,
+    vx: Math.cos(a) * BALL_SPEED,
+    vy: Math.sin(a) * BALL_SPEED,
+    spawnScore,
+  };
+  clampBallVelocity(b);
+  balls.push(b);
+}
+
+function spawnDeathParticles(x, y) {
+  for (let i = 0; i < 40; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = 150 + Math.random() * 450;
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * s,
+      vy: Math.sin(a) * s - 200,
+      life: 0.7 + Math.random() * 0.5,
+      size: 3 + Math.random() * 6,
+    });
+  }
+}
+
+const CONFETTI_COLORS = ["#ffd94d", "#4de8ff", "#ff4d6d", "#b84dff", "#6dff8a"];
+function spawnConfetti() {
+  for (let i = 0; i < 140; i++) {
+    particles.push({
+      x: Math.random() * canvas.width,
+      y: -20 - Math.random() * canvas.height * 0.5,
+      vx: (Math.random() - 0.5) * 160,
+      vy: 60 + Math.random() * 200,
+      life: 2 + Math.random() * 3,
+      size: 4 + Math.random() * 7,
+      color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+      confetti: true,
+    });
+  }
+}
+
+// ----- Update -----
+let lastTime = performance.now();
+
+function update(dt) {
+  deathFlash = Math.max(0, deathFlash - dt * 2);
+
+  if (state === "heaven") {
+    heavenT += dt;
+    sphinxFlash = Math.max(0, sphinxFlash - dt);
+    needGoldT = Math.max(0, needGoldT - dt);
+    for (const cl of clouds) {
+      cl.x += cl.speed * dt;
+      if (cl.x > canvas.width + 150) cl.x = -150;
+    }
+    updateParticles(dt);
+    return;
+  }
+
+  if (state !== "playing") {
+    updateParticles(dt);
+    return;
+  }
+
+  score += dt;
+  if (score >= WIN_SCORE) {
+    score = WIN_SCORE;
+    win();
+    return;
+  }
+
+  ringSpeed += SPEED_GAIN * dt;
+  ringAngle += ringSpeed * dt;
+
+  // Cube physics (jump / gravity)
+  if (!onGround) {
+    cubeVel -= GRAVITY * dt;
+    cubeHeight += cubeVel * dt;
+    if (cubeHeight <= 0) {
+      cubeHeight = 0;
+      cubeVel = 0;
+      onGround = true;
+    }
+  }
+
+  // Collision: a spike hits the cube when it passes the bottom of the
+  // ring while the cube is too low to clear it.
+  const R = ringRadius();
+  const cubeArcHalf = (CUBE_SIZE / 2) / R;        // cube half-width in radians
+  const spikeArcHalf = SPIKE_HALF_WIDTH / R;      // spike half-width in radians
+
+  for (const s of spikes) {
+    const spikeAngle = ringAngle + s;
+    const d = Math.abs(angleDiff(spikeAngle, CUBE_ANGLE));
+    if (d < cubeArcHalf + spikeArcHalf) {
+      // Spike tip height at this overlap (triangle shape: tallest at center)
+      const overlap = 1 - d / (cubeArcHalf + spikeArcHalf);
+      const spikeTip = SPIKE_HEIGHT * Math.min(1, overlap * 1.6);
+      if (cubeHeight < spikeTip) {
+        die();
+        break;
+      }
+    }
+  }
+
+  // Balls: a new one appears every BALL_INTERVAL score, each flies straight
+  // and bounces off the inside of the ring.
+  if (state === "playing") {
+    while (balls.length < BALL_COUNT && score >= BALL_APPEAR + balls.length * BALL_INTERVAL) {
+      spawnBall(BALL_APPEAR + balls.length * BALL_INTERVAL);
+    }
+
+    const c = center();
+    const cubeX = c.x;
+    const cubeY = c.y + R - CUBE_SIZE / 2 - cubeHeight;
+
+    for (const b of balls) {
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+
+      const dx = b.x - c.x;
+      const dy = b.y - c.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const maxDist = R - BALL_RADIUS - 4;
+      if (dist >= maxDist) {
+        const nx = dx / dist;
+        const ny = dy / dist;
+        // Reflect only if moving outward, then push back inside the wall
+        const dot = b.vx * nx + b.vy * ny;
+        if (dot > 0) {
+          b.vx -= 2 * dot * nx;
+          b.vy -= 2 * dot * ny;
+          // Small random jitter so a ball never settles into a fixed orbit
+          const jitter = (Math.random() - 0.5) * 0.3;
+          const cos = Math.cos(jitter), sin = Math.sin(jitter);
+          const jvx = b.vx * cos - b.vy * sin;
+          const jvy = b.vx * sin + b.vy * cos;
+          b.vx = jvx;
+          b.vy = jvy;
+          clampBallVelocity(b);
+        }
+        b.x = c.x + nx * maxDist;
+        b.y = c.y + ny * maxDist;
+      }
+
+      // Ball touches the cube -> you die (once its fade-in grace is over)
+      const closestX = Math.max(cubeX - CUBE_SIZE / 2, Math.min(b.x, cubeX + CUBE_SIZE / 2));
+      const closestY = Math.max(cubeY - CUBE_SIZE / 2, Math.min(b.y, cubeY + CUBE_SIZE / 2));
+      if (score > b.spawnScore + BALL_GRACE &&
+          Math.hypot(b.x - closestX, b.y - closestY) < BALL_RADIUS) {
+        die();
+        break;
+      }
+    }
+  }
+
+  updateParticles(dt);
+}
+
+function updateParticles(dt) {
+  for (const p of particles) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += (p.confetti ? 300 : p.coin ? 900 : 1200) * dt;
+    p.life -= dt;
+  }
+  particles = particles.filter((p) => p.life > 0);
+}
+
+function die() {
+  state = "dead";
+  deathFlash = 1;
+  best = Math.max(best, score);
+  const c = center();
+  const R = ringRadius();
+  spawnDeathParticles(c.x, c.y + R - CUBE_SIZE / 2 - cubeHeight);
+}
+
+function win() {
+  state = "won";
+  best = Math.max(best, score);
+  spawnConfetti();
+}
+
+// Three spikes evenly spaced around the ring (angles relative to ring rotation)
+const spikes = [0, (2 * Math.PI) / 3, (4 * Math.PI) / 3];
+
+// ----- Draw -----
+function draw() {
+  if (state === "heaven") {
+    drawHeaven();
+    return;
+  }
+
+  const c = center();
+  const R = ringRadius();
+
+  // Background
+  const grad = ctx.createRadialGradient(c.x, c.y, R * 0.2, c.x, c.y, Math.max(canvas.width, canvas.height));
+  grad.addColorStop(0, "#1a1a33");
+  grad.addColorStop(1, "#0d0d1a");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Death flash
+  if (deathFlash > 0) {
+    ctx.fillStyle = `rgba(255, 60, 60, ${deathFlash * 0.35})`;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  // Ring
+  ctx.save();
+  ctx.translate(c.x, c.y);
+
+  ctx.beginPath();
+  ctx.arc(0, 0, R, 0, Math.PI * 2);
+  ctx.strokeStyle = "#4de8ff";
+  ctx.lineWidth = 8;
+  ctx.shadowColor = "#4de8ff";
+  ctx.shadowBlur = 25;
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // Rotation markers on the ring so the spin is visible
+  ctx.rotate(ringAngle);
+  for (let i = 0; i < 12; i++) {
+    ctx.rotate((Math.PI * 2) / 12);
+    ctx.beginPath();
+    ctx.moveTo(R - 2, 0);
+    ctx.lineTo(R + 10, 0);
+    ctx.strokeStyle = "rgba(77, 232, 255, 0.5)";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Spikes (attached to the inside of the ring, rotating with it)
+  for (const s of spikes) {
+    const a = ringAngle + s;
+    ctx.save();
+    ctx.translate(c.x + Math.cos(a) * R, c.y + Math.sin(a) * R);
+    ctx.rotate(a + Math.PI / 2); // point toward the center
+    ctx.beginPath();
+    ctx.moveTo(-SPIKE_HALF_WIDTH, 0);
+    ctx.lineTo(0, SPIKE_HEIGHT);
+    ctx.lineTo(SPIKE_HALF_WIDTH, 0);
+    ctx.closePath();
+    ctx.fillStyle = "#ff4d6d";
+    ctx.shadowColor = "#ff4d6d";
+    ctx.shadowBlur = 18;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+
+  // Bouncing balls (each fades in during its grace period, then is deadly)
+  for (const b of balls) {
+    ctx.globalAlpha = state === "playing" ? Math.min(1, (score - b.spawnScore) / BALL_GRACE) : 1;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, BALL_RADIUS, 0, Math.PI * 2);
+    ctx.fillStyle = "#b84dff";
+    ctx.shadowColor = "#b84dff";
+    ctx.shadowBlur = 20;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+  }
+  ctx.globalAlpha = 1;
+
+  // Cube (only while alive; it explodes into particles on death)
+  if (state !== "dead") {
+    const cubeY = c.y + R - CUBE_SIZE / 2 - cubeHeight;
+    ctx.save();
+    ctx.translate(c.x, cubeY);
+    // Little tilt while in the air
+    if (!onGround) ctx.rotate((cubeVel / JUMP_VELOCITY) * -0.35);
+    ctx.fillStyle = "#ffd94d";
+    ctx.shadowColor = "#ffd94d";
+    ctx.shadowBlur = 20;
+    ctx.fillRect(-CUBE_SIZE / 2, -CUBE_SIZE / 2, CUBE_SIZE, CUBE_SIZE);
+    ctx.shadowBlur = 0;
+    // Eyes
+    ctx.fillStyle = "#0d0d1a";
+    ctx.fillRect(-9, -8, 6, 10);
+    ctx.fillRect(4, -8, 6, 10);
+    ctx.restore();
+  }
+
+  // Particles
+  drawParticles();
+
+  // UI
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffffff";
+
+  if (state === "playing") {
+    ctx.font = "bold 42px 'Segoe UI', Arial";
+    ctx.fillText(score.toFixed(1) + " / " + WIN_SCORE, c.x, c.y - R - 30);
+  } else if (state === "start") {
+    ctx.font = "bold " + Math.min(48, canvas.width * 0.052) + "px 'Segoe UI', Arial";
+    ctx.fillText("SPINNING CIRCLE GAME", c.x, c.y - 40);
+    ctx.font = Math.min(26, canvas.width * 0.05) + "px 'Segoe UI', Arial";
+    ctx.fillStyle = "#4de8ff";
+    ctx.fillText(mobileMode ? "Tap to start" : "Press SPACE to start", c.x, c.y + 20);
+    ctx.font = Math.min(18, canvas.width * 0.036) + "px 'Segoe UI', Arial";
+    ctx.fillStyle = "#9999bb";
+    ctx.fillText("Jump the spikes, dodge the balls, survive to " + WIN_SCORE + " to win!", c.x, c.y + 60);
+    ctx.fillText("Legend says a secret code opens heaven's gates…", c.x, c.y + 88);
+  } else if (state === "dead") {
+    ctx.font = "bold 56px 'Segoe UI', Arial";
+    ctx.fillStyle = "#ff4d6d";
+    ctx.fillText("YOU LOSE!", c.x, c.y - 50);
+    ctx.font = "30px 'Segoe UI', Arial";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText("Score: " + score.toFixed(1) + "   Best: " + best.toFixed(1), c.x, c.y + 5);
+    ctx.font = "24px 'Segoe UI', Arial";
+    ctx.fillStyle = "#4de8ff";
+    ctx.fillText(mobileMode ? "Tap to try again" : "Press SPACE to try again", c.x, c.y + 50);
+  } else if (state === "won") {
+    ctx.font = "bold 64px 'Segoe UI', Arial";
+    ctx.fillStyle = "#ffd94d";
+    ctx.shadowColor = "#ffd94d";
+    ctx.shadowBlur = 25;
+    ctx.fillText("YOU WIN!", c.x, c.y - 50);
+    ctx.shadowBlur = 0;
+    ctx.font = "30px 'Segoe UI', Arial";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText("You survived all " + WIN_SCORE + " seconds!", c.x, c.y + 5);
+    ctx.font = "24px 'Segoe UI', Arial";
+    ctx.fillStyle = "#4de8ff";
+    ctx.fillText(mobileMode ? "Tap to play again" : "Press SPACE to play again", c.x, c.y + 50);
+  }
+
+  drawMobileButton();
+}
+
+// Pixel-art Mario (drawn from a grid so the game stays a single file)
+const MARIO_COLORS = { R: "#e52521", H: "#5c3317", S: "#f6b087", U: "#1560bd", Y: "#ffd94d" };
+const MARIO_PIXELS = [
+  "....RRRRR...",
+  "...RRRRRRRRR",
+  "...HHHSSHS..",
+  "..HSHSSSHSS.",
+  "..HSHHSSSHSS",
+  "..HHSSSSHHHH",
+  "....SSSSSSS.",
+  "..RRUUURR...",
+  ".RRRUUURRRR.",
+  "RRRRUUUURRRR",
+  "SSRUUYUUYRSS",
+  "SSSUUUUUUSSS",
+  "SSUUUUUUUUSS",
+  "..UUU..UUU..",
+  ".HHH....HHH.",
+  "HHHH....HHHH",
+];
+
+// All-gold palette for the statue version of the same grid
+const STATUE_COLORS = { R: "#f7c948", H: "#a67c00", S: "#ffe08a", U: "#d9a520", Y: "#fff6c9" };
+
+// A friendly golden sphinx facing the player: big head with a teal
+// headdress, hanging beard, lion paws in front
+const SPHINX_COLORS = { G: "#eec05a", D: "#7a5510", T: "#eec05a", B: "#a3762a" };
+const SPHINX_PIXELS = [
+  ".....TTTTTTTT.....",
+  "...TTTTTTTTTTTT...",
+  "..TTTGGGGGGGGTTT..",
+  "..TTGGGGGGGGGGTT..",
+  ".TTTGDDGGGGDDGTTT.",
+  ".TTTGGGGGGGGGGTTT.",
+  ".TTTGGGGDDGGGGTTT.",
+  ".TTTGGGGGGGGGGTTT.",
+  "..TTGGDDDDDDGGTT..",
+  "..TT..GDBBDG..TT..",
+  ".TTT...BBBB...TTT.",
+  ".TTT....BB....TTT.",
+  "..GGGGGGGGGGGGGG..",
+  ".GGGGGGGGGGGGGGGG.",
+  ".GGGG..GGGGGG..GG.",
+  ".DDDD..DDDDDD..DD.",
+];
+
+// Draws a pixel grid with (x, y) at its bottom-center
+function drawPixelArt(pixels, colors, x, y, px) {
+  const w = pixels[0].length * px;
+  const h = pixels.length * px;
+  for (let row = 0; row < pixels.length; row++) {
+    for (let col = 0; col < pixels[row].length; col++) {
+      const color = colors[pixels[row][col]];
+      if (!color) continue;
+      ctx.fillStyle = color;
+      ctx.fillRect(x - w / 2 + col * px, y - h + row * px, px, px);
+    }
+  }
+}
+
+function drawMario(x, y, px) {
+  drawPixelArt(MARIO_PIXELS, MARIO_COLORS, x, y, px);
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, Math.min(1, p.life));
+    if (p.coin) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size / 2 + 2, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffd94d";
+      ctx.fill();
+      ctx.strokeStyle = "#c9962a";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = p.color || "#ffd94d";
+      ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawCloud(x, y, scale) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.beginPath();
+  ctx.arc(-35, 0, 25, 0, Math.PI * 2);
+  ctx.arc(0, -14, 32, 0, Math.PI * 2);
+  ctx.arc(35, 0, 25, 0, Math.PI * 2);
+  ctx.arc(0, 8, 30, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawHeaven() {
+  const c = center();
+  const t = heavenT;
+  const fade = Math.min(1, t / 1.5);
+
+  // Sky: fades from the night background to bright heaven blue
+  ctx.fillStyle = "#0d0d1a";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.globalAlpha = fade;
+  const sky = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  sky.addColorStop(0, "#fdf6d8");
+  sky.addColorStop(0.35, "#bfe6ff");
+  sky.addColorStop(1, "#8ec9f5");
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Sun rays from above
+  const rayGrad = ctx.createRadialGradient(c.x, -80, 30, c.x, -80, canvas.height);
+  rayGrad.addColorStop(0, "rgba(255, 240, 170, 0.9)");
+  rayGrad.addColorStop(1, "rgba(255, 240, 170, 0)");
+  ctx.fillStyle = rayGrad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Clouds
+  ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+  for (const cl of clouds) drawCloud(cl.x, cl.y, cl.scale);
+
+  const L = heavenLayout();
+
+  // Mario welcomes the cube from his own cloud
+  const marioY = L.marioY + Math.sin(t * 2 + 1) * 8;
+  ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+  drawCloud(L.marioX, marioY + 12, 0.9);
+  drawMario(L.marioX, marioY + 4, 4);
+
+  // The sphinx guards its treasure on a cloud to the right
+  const sphinxY = L.sphinxY + Math.sin(t * 2 + 3) * 8;
+  ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+  drawCloud(L.sphinxX, sphinxY + 12, 1.1);
+  ctx.save();
+  if (sphinxUsed && sphinxFlash === 0) ctx.globalAlpha = fade * 0.65;
+  if (sphinxFlash > 0) {
+    ctx.shadowColor = "#ffd94d";
+    ctx.shadowBlur = 40 * (sphinxFlash / 0.6);
+  }
+  drawPixelArt(SPHINX_PIXELS, SPHINX_COLORS, L.sphinxX, sphinxY + 4, 5);
+  ctx.restore();
+  ctx.textAlign = "center";
+
+  // Statue pedestal: spend the sphinx's gold to build a golden Mario
+  const statueY = L.statueY + Math.sin(t * 2 + 5) * 8;
+  ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+  drawCloud(L.statueX, statueY + 14, 0.9);
+  ctx.fillStyle = "#d8dee8";
+  ctx.beginPath();
+  ctx.roundRect(L.statueX - 34, statueY - 8, 68, 18, 5);
+  ctx.fill();
+  ctx.fillStyle = "#c2ccd9";
+  ctx.beginPath();
+  ctx.roundRect(L.statueX - 26, statueY - 20, 52, 14, 4);
+  ctx.fill();
+  if (statueBuilt) {
+    ctx.save();
+    ctx.shadowColor = "#ffd94d";
+    ctx.shadowBlur = 25;
+    drawPixelArt(MARIO_PIXELS, STATUE_COLORS, L.statueX, statueY - 18, 4);
+    ctx.restore();
+    ctx.font = "bold 15px 'Segoe UI', Arial";
+    ctx.fillStyle = "#b8860b";
+    ctx.fillText("GOLDEN MARIO", L.statueX, statueY + 28);
+  } else {
+    // Ghost of the statue-to-be
+    ctx.globalAlpha = fade * 0.25;
+    drawPixelArt(MARIO_PIXELS, STATUE_COLORS, L.statueX, statueY - 18, 4);
+    ctx.globalAlpha = fade;
+    ctx.font = needGoldT > 0 ? "bold 15px 'Segoe UI', Arial" : "15px 'Segoe UI', Arial";
+    ctx.fillStyle = needGoldT > 0 ? "#e0384f" : "#4a6a8a";
+    ctx.fillText(needGoldT > 0 ? "Not enough gold!" : "Tap to build: " + STATUE_COST + " gold", L.statueX, statueY + 28);
+  }
+
+  // Gold counter
+  if (heavenGold > 0 || statueBuilt) {
+    ctx.beginPath();
+    ctx.arc(30, 34, 12, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffd94d";
+    ctx.fill();
+    ctx.strokeStyle = "#c9962a";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.font = "bold 24px 'Segoe UI', Arial";
+    ctx.fillStyle = "#8a6420";
+    ctx.textAlign = "left";
+    ctx.fillText(heavenGold, 50, 42);
+    ctx.textAlign = "center";
+  }
+
+  // Flying coins and sparkles
+  drawParticles();
+
+  // The cube ascends, then floats and bobs among the clouds
+  const floatY = canvas.height * 0.32;
+  const cubeY = Math.max(heavenStartY - t * 130, floatY + Math.sin(t * 2) * 10);
+  const flap = Math.sin(t * 8) * 0.5;
+
+  ctx.save();
+  ctx.translate(c.x, cubeY);
+
+  // Wings
+  ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.translate(side * (CUBE_SIZE / 2 + 4), -4);
+    ctx.rotate(side * (0.5 + flap * 0.4));
+    ctx.beginPath();
+    ctx.ellipse(side * 16, 0, 22, 10, side * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Halo
+  ctx.beginPath();
+  ctx.ellipse(0, -CUBE_SIZE / 2 - 14, 16, 5, 0, 0, Math.PI * 2);
+  ctx.strokeStyle = "#ffd94d";
+  ctx.lineWidth = 4;
+  ctx.shadowColor = "#ffd94d";
+  ctx.shadowBlur = 15;
+  ctx.stroke();
+
+  // Glowing cube
+  ctx.fillStyle = "#ffd94d";
+  ctx.shadowColor = "#ffffff";
+  ctx.shadowBlur = 30;
+  ctx.fillRect(-CUBE_SIZE / 2, -CUBE_SIZE / 2, CUBE_SIZE, CUBE_SIZE);
+  ctx.shadowBlur = 0;
+  // Happy closed eyes (^ ^)
+  ctx.strokeStyle = "#0d0d1a";
+  ctx.lineWidth = 2.5;
+  for (const ex of [-6, 7]) {
+    ctx.beginPath();
+    ctx.moveTo(ex - 4, -1);
+    ctx.lineTo(ex, -5);
+    ctx.lineTo(ex + 4, -1);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Secret ending text
+  if (t > 2.5) {
+    const textFade = Math.min(1, (t - 2.5) / 1);
+    ctx.globalAlpha = fade * textFade;
+    ctx.textAlign = "center";
+    ctx.font = "bold " + Math.min(54, canvas.width * 0.09) + "px 'Segoe UI', Arial";
+    ctx.fillStyle = "#e8a400";
+    ctx.shadowColor = "#fff3b0";
+    ctx.shadowBlur = 20;
+    ctx.fillText("✨ SECRET ENDING ✨", c.x, canvas.height * 0.62);
+    ctx.shadowBlur = 0;
+    ctx.font = Math.min(26, canvas.width * 0.055) + "px 'Segoe UI', Arial";
+    ctx.fillStyle = "#4a6a8a";
+    ctx.fillText("The cube has ascended to heaven.", c.x, canvas.height * 0.62 + 45);
+    if (mobileMode) {
+      // Tappable return button (SPACE still works on keyboards)
+      ctx.fillStyle = "rgba(255, 255, 255, 0.75)";
+      ctx.beginPath();
+      ctx.roundRect(c.x - 150, L.returnY - 27, 300, 40, 20);
+      ctx.fill();
+      ctx.font = "bold 18px 'Segoe UI', Arial";
+      ctx.fillStyle = "#2b6a9a";
+      ctx.fillText("↩ Tap here to return", c.x, L.returnY);
+    } else {
+      ctx.font = "22px 'Segoe UI', Arial";
+      ctx.fillText("Press SPACE to return to earth", c.x, L.returnY);
+    }
+  }
+  ctx.globalAlpha = 1;
+  drawMobileButton();
+}
+
+// ----- Main loop -----
+function loop(now) {
+  const dt = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime = now;
+  // Self-heal if the page loaded in a hidden/zero-size tab
+  if (canvas.width !== window.innerWidth || canvas.height !== window.innerHeight) resize();
+  if (canvas.width > 0 && canvas.height > 0) {
+    update(dt);
+    draw();
+  }
+  musicTick();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
