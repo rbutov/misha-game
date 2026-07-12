@@ -787,7 +787,19 @@ function draw() {
   // Particles
   drawParticles();
 
-  // UI
+  // UI. fitText shrinks a line until it fits inside the circle, so
+  // nothing pokes out on narrow phone screens.
+  const fitText = (text, x, y, baseSize, maxWidth, weight) => {
+    let size = baseSize;
+    ctx.font = (weight || "") + size + "px 'Segoe UI', Arial";
+    const w = ctx.measureText(text).width;
+    if (w > maxWidth) {
+      size = Math.max(10, Math.floor(size * maxWidth / w));
+      ctx.font = (weight || "") + size + "px 'Segoe UI', Arial";
+    }
+    ctx.fillText(text, x, y);
+  };
+  const inCircle = R * 1.85; // usable width inside the ring
   ctx.textAlign = "center";
   ctx.fillStyle = "#ffffff";
 
@@ -795,38 +807,29 @@ function draw() {
     ctx.font = "bold 42px 'Segoe UI', Arial";
     ctx.fillText(score.toFixed(1) + " / " + WIN_SCORE, c.x, c.y - R - 30);
   } else if (state === "start") {
-    ctx.font = "bold " + Math.min(48, canvas.width * 0.052) + "px 'Segoe UI', Arial";
-    ctx.fillText("SPINNING CIRCLE GAME", c.x, c.y - 40);
-    ctx.font = Math.min(26, canvas.width * 0.05) + "px 'Segoe UI', Arial";
+    fitText("SPINNING CIRCLE GAME", c.x, c.y - 40, 48, inCircle, "bold ");
     ctx.fillStyle = "#4de8ff";
-    ctx.fillText(mobileMode ? "Tap to start" : "Press SPACE to start", c.x, c.y + 20);
-    ctx.font = Math.min(18, canvas.width * 0.036) + "px 'Segoe UI', Arial";
+    fitText(mobileMode ? "Tap to start" : "Press SPACE to start", c.x, c.y + 20, 26, inCircle * 0.85);
     ctx.fillStyle = "#9999bb";
-    ctx.fillText("Jump the spikes, dodge the balls, survive to " + WIN_SCORE + " to win!", c.x, c.y + 60);
-    ctx.fillText("Legend says a secret code opens heaven's gates…", c.x, c.y + 88);
+    fitText("Jump the spikes, dodge the balls, survive to " + WIN_SCORE + " to win!", c.x, c.y + 60, 18, inCircle);
+    fitText("Legend says a secret code opens heaven's gates…", c.x, c.y + 88, 18, inCircle);
   } else if (state === "dead") {
-    ctx.font = "bold 56px 'Segoe UI', Arial";
     ctx.fillStyle = "#ff4d6d";
-    ctx.fillText("YOU LOSE!", c.x, c.y - 50);
-    ctx.font = "30px 'Segoe UI', Arial";
+    fitText("YOU LOSE!", c.x, c.y - 50, 56, inCircle, "bold ");
     ctx.fillStyle = "#ffffff";
-    ctx.fillText("Score: " + score.toFixed(1) + "   Best: " + best.toFixed(1), c.x, c.y + 5);
-    ctx.font = "24px 'Segoe UI', Arial";
+    fitText("Score: " + score.toFixed(1) + "   Best: " + best.toFixed(1), c.x, c.y + 5, 30, inCircle * 0.9);
     ctx.fillStyle = "#4de8ff";
-    ctx.fillText(mobileMode ? "Tap to try again" : "Press SPACE to try again", c.x, c.y + 50);
+    fitText(mobileMode ? "Tap to try again" : "Press SPACE to try again", c.x, c.y + 50, 24, inCircle * 0.9);
   } else if (state === "won") {
-    ctx.font = "bold 64px 'Segoe UI', Arial";
     ctx.fillStyle = "#ffd94d";
     ctx.shadowColor = "#ffd94d";
     ctx.shadowBlur = 25;
-    ctx.fillText("YOU WIN!", c.x, c.y - 50);
+    fitText("YOU WIN!", c.x, c.y - 50, 64, inCircle, "bold ");
     ctx.shadowBlur = 0;
-    ctx.font = "30px 'Segoe UI', Arial";
     ctx.fillStyle = "#ffffff";
-    ctx.fillText("You survived all " + WIN_SCORE + " seconds!", c.x, c.y + 5);
-    ctx.font = "24px 'Segoe UI', Arial";
+    fitText("You survived all " + WIN_SCORE + " seconds!", c.x, c.y + 5, 30, inCircle * 0.9);
     ctx.fillStyle = "#4de8ff";
-    ctx.fillText(mobileMode ? "Tap to play again" : "Press SPACE to play again", c.x, c.y + 50);
+    fitText(mobileMode ? "Tap to play again" : "Press SPACE to play again", c.x, c.y + 50, 24, inCircle * 0.9);
   }
 
   drawMobileButton();
