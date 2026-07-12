@@ -799,7 +799,10 @@ function draw() {
     }
     ctx.fillText(text, x, y);
   };
-  const inCircle = R * 1.85; // usable width inside the ring
+  // Usable width at a given height offset inside the ring (circle chord,
+  // with some breathing room) — lines near the top/bottom get less space.
+  const chordW = (dy) => 2 * Math.sqrt(Math.max(0, R * R - dy * dy)) * 0.78;
+  const narrow = canvas.width < 560; // phones get shorter wording
   ctx.textAlign = "center";
   ctx.fillStyle = "#ffffff";
 
@@ -807,29 +810,35 @@ function draw() {
     ctx.font = "bold 42px 'Segoe UI', Arial";
     ctx.fillText(score.toFixed(1) + " / " + WIN_SCORE, c.x, c.y - R - 30);
   } else if (state === "start") {
-    fitText("SPINNING CIRCLE GAME", c.x, c.y - 40, 48, inCircle, "bold ");
+    fitText("SPINNING CIRCLE GAME", c.x, c.y - 40, 48, chordW(-50), "bold ");
     ctx.fillStyle = "#4de8ff";
-    fitText(mobileMode ? "Tap to start" : "Press SPACE to start", c.x, c.y + 20, 26, inCircle * 0.85);
+    fitText(mobileMode ? "Tap to start" : "Press SPACE to start", c.x, c.y + 20, 26, chordW(20) * 0.8);
     ctx.fillStyle = "#9999bb";
-    fitText("Jump the spikes, dodge the balls, survive to " + WIN_SCORE + " to win!", c.x, c.y + 60, 18, inCircle);
-    fitText("Legend says a secret code opens heaven's gates…", c.x, c.y + 88, 18, inCircle);
+    if (narrow) {
+      fitText("Jump spikes, dodge balls!", c.x, c.y + 55, 15, chordW(55) * 0.9);
+      fitText("Survive to " + WIN_SCORE + " to win.", c.x, c.y + 80, 15, chordW(80) * 0.9);
+      fitText("A secret code opens heaven…", c.x, c.y + 105, 15, chordW(105) * 0.9);
+    } else {
+      fitText("Jump the spikes, dodge the balls, survive to " + WIN_SCORE + " to win!", c.x, c.y + 60, 18, chordW(60));
+      fitText("Legend says a secret code opens heaven's gates…", c.x, c.y + 88, 18, chordW(88));
+    }
   } else if (state === "dead") {
     ctx.fillStyle = "#ff4d6d";
-    fitText("YOU LOSE!", c.x, c.y - 50, 56, inCircle, "bold ");
+    fitText("YOU LOSE!", c.x, c.y - 50, 56, chordW(-60), "bold ");
     ctx.fillStyle = "#ffffff";
-    fitText("Score: " + score.toFixed(1) + "   Best: " + best.toFixed(1), c.x, c.y + 5, 30, inCircle * 0.9);
+    fitText("Score: " + score.toFixed(1) + "   Best: " + best.toFixed(1), c.x, c.y + 5, 30, chordW(5) * 0.8);
     ctx.fillStyle = "#4de8ff";
-    fitText(mobileMode ? "Tap to try again" : "Press SPACE to try again", c.x, c.y + 50, 24, inCircle * 0.9);
+    fitText(mobileMode ? "Tap to try again" : "Press SPACE to try again", c.x, c.y + 50, 24, chordW(50) * 0.8);
   } else if (state === "won") {
     ctx.fillStyle = "#ffd94d";
     ctx.shadowColor = "#ffd94d";
     ctx.shadowBlur = 25;
-    fitText("YOU WIN!", c.x, c.y - 50, 64, inCircle, "bold ");
+    fitText("YOU WIN!", c.x, c.y - 50, 64, chordW(-60), "bold ");
     ctx.shadowBlur = 0;
     ctx.fillStyle = "#ffffff";
-    fitText("You survived all " + WIN_SCORE + " seconds!", c.x, c.y + 5, 30, inCircle * 0.9);
+    fitText("You survived all " + WIN_SCORE + " seconds!", c.x, c.y + 5, 30, chordW(5) * 0.8);
     ctx.fillStyle = "#4de8ff";
-    fitText(mobileMode ? "Tap to play again" : "Press SPACE to play again", c.x, c.y + 50, 24, inCircle * 0.9);
+    fitText(mobileMode ? "Tap to play again" : "Press SPACE to play again", c.x, c.y + 50, 24, chordW(50) * 0.8);
   }
 
   drawMobileButton();
