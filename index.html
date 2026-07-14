@@ -73,37 +73,22 @@ let balls = [];
 let heavenT = 0;
 let heavenStartY = 0;
 let clouds = [];
-// Mobile mode: toggled by the MOBILE button in the bottom-right corner.
-// Turns on the swipe secret code, tap hints, and the tap-to-return button.
-// Remembered between visits.
-let mobileMode = false;
-try { mobileMode = localStorage.getItem("mobileMode") === "1"; } catch (e) {}
-
-function mobileButtonBox() {
-  return { x: canvas.width - 132, y: canvas.height - 52, w: 120, h: 40 };
-}
-
-function toggleMobileMode() {
-  mobileMode = !mobileMode;
-  if (mobileMode) balls = []; // mobile plays without the purple balls
-  try { localStorage.setItem("mobileMode", mobileMode ? "1" : "0"); } catch (e) {}
-}
-
-function drawMobileButton() {
-  const b = mobileButtonBox();
-  ctx.save();
-  ctx.fillStyle = mobileMode ? "rgba(77, 232, 255, 0.9)" : "rgba(13, 13, 26, 0.45)";
-  ctx.strokeStyle = "#4de8ff";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.roundRect(b.x, b.y, b.w, b.h, 20);
-  ctx.fill();
-  ctx.stroke();
-  ctx.font = "bold 15px 'Segoe UI', Arial";
-  ctx.textAlign = "center";
-  ctx.fillStyle = mobileMode ? "#0d0d1a" : "#4de8ff";
-  ctx.fillText("📱 MOBILE " + (mobileMode ? "ON" : "OFF"), b.x + b.w / 2, b.y + 26);
-  ctx.restore();
+// One game for every screen: the world scales with the ring, so phones,
+// laptops, and big monitors all play the exact same game geometrically.
+// 170 is the ring radius the gameplay was balanced at.
+function dims() {
+  const R = ringRadius();
+  const s = R / 170;
+  return {
+    R, s,
+    cube: CUBE_SIZE * s,
+    spikeH: SPIKE_HEIGHT * s,
+    spikeW: SPIKE_HALF_WIDTH * s,
+    ballR: BALL_RADIUS * s,
+    ballSpeed: BALL_SPEED * s,
+    jumpV: JUMP_VELOCITY * s,
+    grav: GRAVITY * s,
+  };
 }
 
 let heavenGold = 0;
@@ -168,8 +153,8 @@ function enterHeaven() {
   needGoldT = 0;
   sphinxUsed = false;
   const c = center();
-  const R = ringRadius();
-  heavenStartY = c.y + R - CUBE_SIZE / 2 - cubeHeight;
+  const D0 = dims();
+  heavenStartY = c.y + D0.R - D0.cube / 2 - cubeHeight;
   clouds = [];
   for (let i = 0; i < 9; i++) {
     clouds.push({
@@ -299,7 +284,7 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     if (state === "playing") {
       if (onGround) {
-        cubeVel = JUMP_VELOCITY;
+        cubeVel = dims().jumpV;
         onGround = false;
       }
     } else if (state === "heaven") {
@@ -342,11 +327,8 @@ let pointerStart = null;
 window.addEventListener("pointerdown", (e) => {
   ensureAudio();
   pointerStart = { x: e.clientX, y: e.clientY, t: performance.now() };
-  const mb = mobileButtonBox();
-  const onButton = e.clientX >= mb.x && e.clientX <= mb.x + mb.w &&
-                   e.clientY >= mb.y && e.clientY <= mb.y + mb.h;
-  if (state === "playing" && onGround && !onButton) {
-    cubeVel = JUMP_VELOCITY;
+  if (state === "playing" && onGround) {
+    cubeVel = dims().jumpV;
     onGround = false;
   }
 });
@@ -357,22 +339,14 @@ window.addEventListener("pointerup", (e) => {
   const dur = performance.now() - pointerStart.t;
   pointerStart = null;
   if (Math.hypot(dx, dy) > 40 && dur < 800) {
-    // A swipe — the mobile way to enter the secret code
-    if (mobileMode) {
-      const dir = Math.abs(dx) > Math.abs(dy)
-        ? (dx > 0 ? "ArrowRight" : "ArrowLeft")
-        : (dy > 0 ? "ArrowDown" : "ArrowUp");
-      checkSwipeKonami(dir);
-    }
+    // A swipe — the touch way to enter the secret code
+    const dir = Math.abs(dx) > Math.abs(dy)
+      ? (dx > 0 ? "ArrowRight" : "ArrowLeft")
+      : (dy > 0 ? "ArrowDown" : "ArrowUp");
+    checkSwipeKonami(dir);
     return;
   }
-  // A tap. The MOBILE button in the corner works on every screen.
-  const mb = mobileButtonBox();
-  if (e.clientX >= mb.x && e.clientX <= mb.x + mb.w &&
-      e.clientY >= mb.y && e.clientY <= mb.y + mb.h) {
-    toggleMobileMode();
-    return;
-  }
+  // A tap
   if (state === "heaven") {
     heavenTap(e.clientX, e.clientY);
   } else if (state !== "playing") {
@@ -405,8 +379,8 @@ function heavenLayout() {
 
 function heavenTap(x, y) {
   const L = heavenLayout();
-  // Return-to-earth button (mobile mode, once the ending text is up)
-  if (mobileMode && heavenT > 2.5 && Math.abs(x - canvas.width / 2) < 150 &&
+  // Return-to-earth button (once the ending text is up)
+  if (heavenT > 2.5 && Math.abs(x - canvas.width / 2) < 150 &&
       y > L.returnY - 27 && y < L.returnY + 13) {
     reset();
     return;
@@ -474,15 +448,16 @@ function angleDiff(a, b) {
 // Keep a ball's path from getting too vertical: the cube can only jump,
 // so a ball dropping straight down its column would be undodgeable.
 function clampBallVelocity(b) {
+  const target = dims().ballSpeed;
   const speed = Math.hypot(b.vx, b.vy) || 1;
-  b.vx = (b.vx / speed) * BALL_SPEED;
-  b.vy = (b.vy / speed) * BALL_SPEED;
-  const maxVy = 0.75 * BALL_SPEED;
+  b.vx = (b.vx / speed) * target;
+  b.vy = (b.vy / speed) * target;
+  const maxVy = 0.75 * target;
   if (Math.abs(b.vy) > maxVy) {
     const dirX = b.vx >= 0 ? 1 : -1;
     const dirY = b.vy >= 0 ? 1 : -1;
     b.vy = dirY * maxVy;
-    b.vx = dirX * Math.sqrt(BALL_SPEED * BALL_SPEED - maxVy * maxVy);
+    b.vx = dirX * Math.sqrt(target * target - maxVy * maxVy);
   }
 }
 
@@ -498,11 +473,12 @@ function spawnBall(spawnScore) {
   const phi = Math.PI + Math.random() * Math.PI;
   const rr = R0 * (0.15 + Math.random() * 0.45);
   const a = Math.random() * Math.PI * 2;
+  const sp = dims().ballSpeed;
   const b = {
     x: c.x + Math.cos(phi) * rr,
     y: c.y + Math.sin(phi) * rr,
-    vx: Math.cos(a) * BALL_SPEED,
-    vy: Math.sin(a) * BALL_SPEED,
+    vx: Math.cos(a) * sp,
+    vy: Math.sin(a) * sp,
     spawnScore,
   };
   clampBallVelocity(b);
@@ -572,9 +548,12 @@ function update(dt) {
   ringSpeed += SPEED_GAIN * dt;
   ringAngle += ringSpeed * dt;
 
+  const D = dims();
+  const R = D.R;
+
   // Cube physics (jump / gravity)
   if (!onGround) {
-    cubeVel -= GRAVITY * dt;
+    cubeVel -= D.grav * dt;
     cubeHeight += cubeVel * dt;
     if (cubeHeight <= 0) {
       cubeHeight = 0;
@@ -585,9 +564,8 @@ function update(dt) {
 
   // Collision: a spike hits the cube when it passes the bottom of the
   // ring while the cube is too low to clear it.
-  const R = ringRadius();
-  const cubeArcHalf = (CUBE_SIZE / 2) / R;        // cube half-width in radians
-  const spikeArcHalf = SPIKE_HALF_WIDTH / R;      // spike half-width in radians
+  const cubeArcHalf = (D.cube / 2) / R;           // cube half-width in radians
+  const spikeArcHalf = D.spikeW / R;              // spike half-width in radians
 
   for (const s of spikes) {
     const spikeAngle = ringAngle + s;
@@ -595,7 +573,7 @@ function update(dt) {
     if (d < cubeArcHalf + spikeArcHalf) {
       // Spike tip height at this overlap (triangle shape: tallest at center)
       const overlap = 1 - d / (cubeArcHalf + spikeArcHalf);
-      const spikeTip = SPIKE_HEIGHT * Math.min(1, overlap * 1.6);
+      const spikeTip = D.spikeH * Math.min(1, overlap * 1.6);
       if (cubeHeight < spikeTip) {
         die();
         break;
@@ -604,16 +582,15 @@ function update(dt) {
   }
 
   // Balls: a new one appears every BALL_INTERVAL score, each flies straight
-  // and bounces off the inside of the ring. Mobile mode plays without
-  // balls — spikes only.
-  if (state === "playing" && !mobileMode) {
+  // and bounces off the inside of the ring.
+  if (state === "playing") {
     while (balls.length < BALL_COUNT && score >= BALL_APPEAR + balls.length * BALL_INTERVAL) {
       spawnBall(BALL_APPEAR + balls.length * BALL_INTERVAL);
     }
 
     const c = center();
     const cubeX = c.x;
-    const cubeY = c.y + R - CUBE_SIZE / 2 - cubeHeight;
+    const cubeY = c.y + R - D.cube / 2 - cubeHeight;
 
     for (const b of balls) {
       b.x += b.vx * dt;
@@ -622,7 +599,7 @@ function update(dt) {
       const dx = b.x - c.x;
       const dy = b.y - c.y;
       const dist = Math.hypot(dx, dy) || 1;
-      const maxDist = R - BALL_RADIUS - 4;
+      const maxDist = R - D.ballR - 4;
       if (dist >= maxDist) {
         const nx = dx / dist;
         const ny = dy / dist;
@@ -645,10 +622,10 @@ function update(dt) {
       }
 
       // Ball touches the cube -> you die (once its fade-in grace is over)
-      const closestX = Math.max(cubeX - CUBE_SIZE / 2, Math.min(b.x, cubeX + CUBE_SIZE / 2));
-      const closestY = Math.max(cubeY - CUBE_SIZE / 2, Math.min(b.y, cubeY + CUBE_SIZE / 2));
+      const closestX = Math.max(cubeX - D.cube / 2, Math.min(b.x, cubeX + D.cube / 2));
+      const closestY = Math.max(cubeY - D.cube / 2, Math.min(b.y, cubeY + D.cube / 2));
       if (score > b.spawnScore + BALL_GRACE &&
-          Math.hypot(b.x - closestX, b.y - closestY) < BALL_RADIUS) {
+          Math.hypot(b.x - closestX, b.y - closestY) < D.ballR) {
         die();
         break;
       }
@@ -673,8 +650,8 @@ function die() {
   deathFlash = 1;
   best = Math.max(best, score);
   const c = center();
-  const R = ringRadius();
-  spawnDeathParticles(c.x, c.y + R - CUBE_SIZE / 2 - cubeHeight);
+  const D = dims();
+  spawnDeathParticles(c.x, c.y + D.R - D.cube / 2 - cubeHeight);
 }
 
 function win() {
@@ -694,7 +671,8 @@ function draw() {
   }
 
   const c = center();
-  const R = ringRadius();
+  const D = dims();
+  const R = D.R;
 
   // Background
   const grad = ctx.createRadialGradient(c.x, c.y, R * 0.2, c.x, c.y, Math.max(canvas.width, canvas.height));
@@ -742,9 +720,9 @@ function draw() {
     ctx.translate(c.x + Math.cos(a) * R, c.y + Math.sin(a) * R);
     ctx.rotate(a + Math.PI / 2); // point toward the center
     ctx.beginPath();
-    ctx.moveTo(-SPIKE_HALF_WIDTH, 0);
-    ctx.lineTo(0, SPIKE_HEIGHT);
-    ctx.lineTo(SPIKE_HALF_WIDTH, 0);
+    ctx.moveTo(-D.spikeW, 0);
+    ctx.lineTo(0, D.spikeH);
+    ctx.lineTo(D.spikeW, 0);
     ctx.closePath();
     ctx.fillStyle = "#ff4d6d";
     ctx.shadowColor = "#ff4d6d";
@@ -758,7 +736,7 @@ function draw() {
   for (const b of balls) {
     ctx.globalAlpha = state === "playing" ? Math.min(1, (score - b.spawnScore) / BALL_GRACE) : 1;
     ctx.beginPath();
-    ctx.arc(b.x, b.y, BALL_RADIUS, 0, Math.PI * 2);
+    ctx.arc(b.x, b.y, D.ballR, 0, Math.PI * 2);
     ctx.fillStyle = "#b84dff";
     ctx.shadowColor = "#b84dff";
     ctx.shadowBlur = 20;
@@ -769,11 +747,12 @@ function draw() {
 
   // Cube (only while alive; it explodes into particles on death)
   if (state !== "dead") {
-    const cubeY = c.y + R - CUBE_SIZE / 2 - cubeHeight;
+    const cubeY = c.y + R - D.cube / 2 - cubeHeight;
     ctx.save();
     ctx.translate(c.x, cubeY);
     // Little tilt while in the air
-    if (!onGround) ctx.rotate((cubeVel / JUMP_VELOCITY) * -0.35);
+    if (!onGround) ctx.rotate((cubeVel / D.jumpV) * -0.35);
+    ctx.scale(D.s, D.s); // cube and eyes drawn at base size, scaled to fit
     ctx.fillStyle = "#ffd94d";
     ctx.shadowColor = "#ffd94d";
     ctx.shadowBlur = 20;
@@ -815,16 +794,14 @@ function draw() {
   } else if (state === "start") {
     fitText("SPINNING CIRCLE GAME", c.x, c.y - 40, 48, chordW(-50) * mob, "bold ");
     ctx.fillStyle = "#4de8ff";
-    fitText(mobileMode ? "Tap to start" : "Press SPACE to start", c.x, c.y + 20, 26 * mob, chordW(20) * 0.8 * mob);
+    fitText("Press SPACE or tap to start", c.x, c.y + 20, 26 * mob, chordW(20) * 0.8 * mob);
     ctx.fillStyle = "#9999bb";
     if (narrow) {
-      fitText(mobileMode ? "Jump over the spikes!" : "Jump spikes, dodge balls!", c.x, c.y + 55, 12, chordW(55) * 0.7);
+      fitText("Jump spikes, dodge balls!", c.x, c.y + 55, 12, chordW(55) * 0.7);
       fitText("Survive to " + WIN_SCORE + " to win.", c.x, c.y + 78, 12, chordW(78) * 0.7);
       fitText("A secret code opens heaven…", c.x, c.y + 101, 12, chordW(101) * 0.7);
     } else {
-      fitText(mobileMode
-        ? "Jump the spikes, survive to " + WIN_SCORE + " to win!"
-        : "Jump the spikes, dodge the balls, survive to " + WIN_SCORE + " to win!", c.x, c.y + 60, 18, chordW(60));
+      fitText("Jump the spikes, dodge the balls, survive to " + WIN_SCORE + " to win!", c.x, c.y + 60, 18, chordW(60));
       fitText("Legend says a secret code opens heaven's gates…", c.x, c.y + 88, 18, chordW(88));
     }
   } else if (state === "dead") {
@@ -833,7 +810,7 @@ function draw() {
     ctx.fillStyle = "#ffffff";
     fitText("Score: " + score.toFixed(1) + "   Best: " + best.toFixed(1), c.x, c.y + 5, 30 * mob, chordW(5) * 0.8 * mob);
     ctx.fillStyle = "#4de8ff";
-    fitText(mobileMode ? "Tap to try again" : "Press SPACE to try again", c.x, c.y + 50, 24 * mob, chordW(50) * 0.8 * mob);
+    fitText("SPACE or tap to try again", c.x, c.y + 50, 24 * mob, chordW(50) * 0.8 * mob);
   } else if (state === "won") {
     ctx.fillStyle = "#ffd94d";
     ctx.shadowColor = "#ffd94d";
@@ -843,10 +820,8 @@ function draw() {
     ctx.fillStyle = "#ffffff";
     fitText("You survived all " + WIN_SCORE + " seconds!", c.x, c.y + 5, 30 * mob, chordW(5) * 0.8 * mob);
     ctx.fillStyle = "#4de8ff";
-    fitText(mobileMode ? "Tap to play again" : "Press SPACE to play again", c.x, c.y + 50, 24 * mob, chordW(50) * 0.8 * mob);
+    fitText("SPACE or tap to play again", c.x, c.y + 50, 24 * mob, chordW(50) * 0.8 * mob);
   }
-
-  drawMobileButton();
 }
 
 // Pixel-art Mario (drawn from a grid so the game stays a single file)
@@ -1105,22 +1080,16 @@ function drawHeaven() {
     ctx.font = Math.min(26, canvas.width * 0.055) + "px 'Segoe UI', Arial";
     ctx.fillStyle = "#4a6a8a";
     ctx.fillText("The cube has ascended to heaven.", c.x, canvas.height * 0.62 + 45);
-    if (mobileMode) {
-      // Tappable return button (SPACE still works on keyboards)
-      ctx.fillStyle = "rgba(255, 255, 255, 0.75)";
-      ctx.beginPath();
-      ctx.roundRect(c.x - 150, L.returnY - 27, 300, 40, 20);
-      ctx.fill();
-      ctx.font = "bold 18px 'Segoe UI', Arial";
-      ctx.fillStyle = "#2b6a9a";
-      ctx.fillText("↩ Tap here to return", c.x, L.returnY);
-    } else {
-      ctx.font = "22px 'Segoe UI', Arial";
-      ctx.fillText("Press SPACE to return to earth", c.x, L.returnY);
-    }
+    // Return button: tap it, or press SPACE on a keyboard
+    ctx.fillStyle = "rgba(255, 255, 255, 0.75)";
+    ctx.beginPath();
+    ctx.roundRect(c.x - 150, L.returnY - 27, 300, 40, 20);
+    ctx.fill();
+    ctx.font = "bold 18px 'Segoe UI', Arial";
+    ctx.fillStyle = "#2b6a9a";
+    ctx.fillText("↩ Tap or press SPACE to return", c.x, L.returnY);
   }
   ctx.globalAlpha = 1;
-  drawMobileButton();
 }
 
 // ----- Main loop -----
